@@ -8,6 +8,8 @@ import {
   type Bead,
   type BaseType,
   type CenterOfGravity,
+  type BeadChannel,
+  type ForceResultant,
 } from '@/store/beadStore'
 
 export class BeadScene {
@@ -24,6 +26,12 @@ export class BeadScene {
   private beadMeshes: Map<string, THREE.Mesh> = new Map()
   private warningBeads: Set<string> = new Set()
   private animationId: number = 0
+
+  private channelGroup: THREE.Group | null = null
+  private channelMeshes: Map<string, THREE.Mesh[]> = new Map()
+  private breakpointMeshes: Map<string, THREE.Mesh[]> = new Map()
+  private forceLineMesh: THREE.Line | null = null
+  private forceArrowMesh: THREE.Mesh | null = null
 
   private isDragging = false
   private isPinching = false
@@ -51,6 +59,9 @@ export class BeadScene {
 
     this.beadGroup = new THREE.Group()
     this.scene.add(this.beadGroup)
+
+    this.channelGroup = new THREE.Group()
+    this.scene.add(this.channelGroup)
 
     this.setupLights()
     this.updateCamera()
@@ -493,6 +504,166 @@ export class BeadScene {
     ;(this.cogProjection.material as THREE.MeshBasicMaterial).color.setHex(color)
   }
 
+  updateChannels(channels: BeadChannel[], gridSize: number, visible: boolean) {
+    if (!this.channelGroup) return
+
+    const half = (gridSize - 1) / 2
+    const step = BEAD_SIZE + BEAD_GAP
+
+    for (const meshes of this.channelMeshes.values()) {
+      for (const mesh of meshes) {
+        this.channelGroup.remove(mesh)
+        mesh.geometry.dispose()
+        ;(mesh.material as THREE.Material).dispose()
+      }
+    }
+    this.channelMeshes.clear()
+
+    for (const meshes of this.breakpointMeshes.values()) {
+      for (const mesh of meshes) {
+        this.channelGroup.remove(mesh)
+        mesh.geometry.dispose()
+        ;(mesh.material as THREE.Material).dispose()
+      }
+    }
+    this.breakpointMeshes.clear()
+
+    if (!visible || channels.length === 0) {
+      return
+    }
+
+    for (const channel of channels) {
+      const meshes: THREE.Mesh[] = []
+      const bpMeshes: THREE.Mesh[] = []
+      const x = (channel.col - half) * step
+      const z = (channel.row - half) * step
+
+      for (const seg of channel.segments) {
+        const startY = seg.startLayer * LAYER_HEIGHT
+        const endY = seg.endLayer * LAYER_HEIGHT
+        const height = endY - startY + LAYER_HEIGHT * 0.9
+        const midY = (startY + endY) / 2 + LAYER_HEIGHT * 0.05
+
+        const tubeGeo = new THREE.CylinderGeometry(
+          BEAD_SIZE * 0.25,
+          BEAD_SIZE * 0.25,
+          height,
+          12,
+        )
+        const tubeMat = new THREE.MeshBasicMaterial({
+          color: 0x00e5ff,
+          transparent: true,
+          opacity: 0.45,
+          side: THREE.DoubleSide,
+        })
+        const tube = new THREE.Mesh(tubeGeo, tubeMat)
+        tube.position.set(x, midY, z)
+        this.channelGroup.add(tube)
+        meshes.push(tube)
+
+        const innerGeo = new THREE.CylinderGeometry(
+          BEAD_SIZE * 0.12,
+          BEAD_SIZE * 0.12,
+          height,
+          8,
+        )
+        const innerMat = new THREE.MeshBasicMaterial({
+          color: 0x80ffff,
+          transparent: true,
+          opacity: 0.7,
+        })
+        const inner = new THREE.Mesh(innerGeo, innerMat)
+        inner.position.set(x, midY, z)
+        this.channelGroup.add(inner)
+        meshes.push(inner)
+      }
+
+      for (const bp of channel.breakpoints) {
+        const bpY = bp.layer * LAYER_HEIGHT
+        const markerGeo = new THREE.SphereGeometry(BEAD_SIZE * 0.35, 12, 12)
+        const markerMat = new THREE.MeshBasicMaterial({
+          color: 0xff3d00,
+          transparent: true,
+          opacity: 0.85,
+        })
+        const marker = new THREE.Mesh(markerGeo, markerMat)
+        marker.position.set(x, bpY, z)
+        this.channelGroup.add(marker)
+        bpMeshes.push(marker)
+
+        const ringGeo = new THREE.RingGeometry(
+          BEAD_SIZE * 0.38,
+          BEAD_SIZE * 0.48,
+          16,
+        )
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0xff6e40,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.9,
+        })
+        const ring = new THREE.Mesh(ringGeo, ringMat)
+        ring.rotation.x = -Math.PI / 2
+        ring.position.set(x, bpY, z)
+        this.channelGroup.add(ring)
+        bpMeshes.push(ring)
+      }
+
+      this.channelMeshes.set(channel.id, meshes)
+      this.breakpointMeshes.set(channel.id, bpMeshes)
+    }
+  }
+
+  updateForceResultant(force: ForceResultant, _baseType: BaseType, show: boolean) {
+    if (!this.scene) return
+
+    if (this.forceLineMesh) {
+      this.scene.remove(this.forceLineMesh)
+      this.forceLineMesh.geometry.dispose()
+      ;(this.forceLineMesh.material as THREE.Material).dispose()
+      this.forceLineMesh = null
+    }
+    if (this.forceArrowMesh) {
+      this.scene.remove(this.forceArrowMesh)
+      this.forceArrowMesh.geometry.dispose()
+      ;(this.forceArrowMesh.material as THREE.Material).dispose()
+      this.forceArrowMesh = null
+    }
+
+    if (!show || force.magnitude === 0) return
+
+    const cog = this.cogMarker?.position
+    if (!cog) return
+
+    const startX = cog.x
+    const startZ = cog.z
+    const endX = cog.x - force.forceX
+    const endZ = cog.z - force.forceZ
+
+    const points = [
+      new THREE.Vector3(startX, cog.y, startZ),
+      new THREE.Vector3(endX, cog.y, endZ),
+    ]
+    const lineGeo = new THREE.BufferGeometry().setFromPoints(points)
+    const lineColor = force.tippingRisk === 'low' ? 0x00c853 : force.tippingRisk === 'medium' ? 0xffc107 : 0xff1744
+    const lineMat = new THREE.LineBasicMaterial({ color: lineColor, linewidth: 2 })
+    this.forceLineMesh = new THREE.Line(lineGeo, lineMat)
+    this.scene.add(this.forceLineMesh)
+
+    const angle = Math.atan2(force.forceZ, force.forceX)
+    const arrowDir = new THREE.Vector3(-Math.cos(angle), 0, -Math.sin(angle))
+    const arrowPos = new THREE.Vector3(endX, cog.y, endZ)
+    const arrowGeo = new THREE.ConeGeometry(0.12, 0.3, 8)
+    const arrowMat = new THREE.MeshBasicMaterial({ color: lineColor })
+    this.forceArrowMesh = new THREE.Mesh(arrowGeo, arrowMat)
+    this.forceArrowMesh.position.copy(arrowPos)
+    this.forceArrowMesh.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      arrowDir,
+    )
+    this.scene.add(this.forceArrowMesh)
+  }
+
   setLayerOpacity(layerIndex: number, visible: boolean) {
     for (const [id, mesh] of this.beadMeshes) {
       const parts = id.split('-')
@@ -542,6 +713,35 @@ export class BeadScene {
       this.baseRangeCircle.geometry.dispose()
       ;(this.baseRangeCircle.material as THREE.Material).dispose()
     }
+
+    for (const meshes of this.channelMeshes.values()) {
+      for (const mesh of meshes) {
+        mesh.geometry.dispose()
+        ;(mesh.material as THREE.Material).dispose()
+      }
+    }
+    for (const meshes of this.breakpointMeshes.values()) {
+      for (const mesh of meshes) {
+        mesh.geometry.dispose()
+        ;(mesh.material as THREE.Material).dispose()
+      }
+    }
+    this.channelMeshes.clear()
+    this.breakpointMeshes.clear()
+    if (this.channelGroup) {
+      this.scene.remove(this.channelGroup)
+      this.channelGroup = null
+    }
+
+    if (this.forceLineMesh) {
+      this.forceLineMesh.geometry.dispose()
+      ;(this.forceLineMesh.material as THREE.Material).dispose()
+    }
+    if (this.forceArrowMesh) {
+      this.forceArrowMesh.geometry.dispose()
+      ;(this.forceArrowMesh.material as THREE.Material).dispose()
+    }
+
     this.renderer.dispose()
     if (dom.parentElement) dom.parentElement.removeChild(dom)
   }

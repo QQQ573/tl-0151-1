@@ -10,7 +10,10 @@ export default function SceneCanvas() {
   const layers = useBeadStore(s => s.layers)
   const gridSize = useBeadStore(s => s.gridSize)
   const baseType = useBeadStore(s => s.baseType)
+  const showBeadChannels = useBeadStore(s => s.showBeadChannels)
   const calculateCOG = useBeadStore(s => s.calculateCenterOfGravity)
+  const calculateChannels = useBeadStore(s => s.calculateBeadChannels)
+  const calculateForce = useBeadStore(s => s.calculateForceResultant)
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -33,10 +36,14 @@ export default function SceneCanvas() {
     const scene = sceneRef.current
     if (!scene) return
     const cog = calculateCOG()
+    const channels = calculateChannels()
+    const force = calculateForce()
     const hiddenLayers = new Set(layers.filter(l => !l.visible).map(l => l.index))
     scene.updateBeads(beads, gridSize, cog.warningCells, hiddenLayers)
     scene.updateCog(cog, baseType)
-  }, [beads, layers, gridSize, baseType, calculateCOG])
+    scene.updateChannels(channels, gridSize, showBeadChannels)
+    scene.updateForceResultant(force, baseType, showBeadChannels)
+  }, [beads, layers, gridSize, baseType, showBeadChannels, calculateCOG, calculateChannels, calculateForce])
 
   return (
     <div

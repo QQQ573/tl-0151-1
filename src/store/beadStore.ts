@@ -54,6 +54,43 @@ export interface CenterOfGravity {
   warningCells: Array<{ layer: number; row: number; col: number }>
 }
 
+export interface ChannelSegment {
+  row: number
+  col: number
+  startLayer: number
+  endLayer: number
+  valid: boolean
+}
+
+export interface ChannelBreakpoint {
+  layer: number
+  row: number
+  col: number
+  direction: 'up' | 'down'
+}
+
+export interface BeadChannel {
+  id: string
+  row: number
+  col: number
+  segments: ChannelSegment[]
+  breakpoints: ChannelBreakpoint[]
+  totalValidLayers: number
+  maxContinuousLayers: number
+  hangerLayer: number
+}
+
+export interface ForceResultant {
+  forceX: number
+  forceZ: number
+  magnitude: number
+  directionAngle: number
+  cogOffsetX: number
+  cogOffsetZ: number
+  tippingRisk: 'low' | 'medium' | 'high'
+  explanation: string
+}
+
 export const BEAD_SIZE = 1
 export const BEAD_GAP = 0.05
 export const LAYER_HEIGHT = 1.05
@@ -72,6 +109,7 @@ interface StoreState {
   currentColor: string
   baseType: BaseType
   hangerPositions: string[]
+  showBeadChannels: boolean
 
   addLayer: () => void
   removeLayer: (index: number) => void
@@ -80,6 +118,7 @@ interface StoreState {
   setCurrentColor: (colorId: string) => void
   setGridSize: (size: number) => void
   setBaseType: (type: BaseType) => void
+  toggleShowBeadChannels: () => void
 
   placeBead: (layer: number, row: number, col: number) => void
   removeBead: (layer: number, row: number, col: number) => void
@@ -89,6 +128,8 @@ interface StoreState {
   getBeadAt: (layer: number, row: number, col: number) => Bead | undefined
   getVisibleBeads: () => Bead[]
   calculateCenterOfGravity: () => CenterOfGravity
+  calculateBeadChannels: () => BeadChannel[]
+  calculateForceResultant: () => ForceResultant
 }
 
 const beadId = (layer: number, row: number, col: number) => `b-${layer}-${row}-${col}`
@@ -107,6 +148,7 @@ export const useBeadStore = create<StoreState>((set, get) => ({
   currentColor: 'H03',
   baseType: 'ornament',
   hangerPositions: [],
+  showBeadChannels: false,
 
   addLayer: () => set(s => {
     const maxIdx = s.layers.length > 0 ? Math.max(...s.layers.map(l => l.index)) : -1
@@ -130,6 +172,7 @@ export const useBeadStore = create<StoreState>((set, get) => ({
     beads: s.beads.filter(b => b.row < size && b.col < size),
   })),
   setBaseType: (type: BaseType) => set({ baseType: type }),
+  toggleShowBeadChannels: () => set(s => ({ showBeadChannels: !s.showBeadChannels })),
 
   placeBead: (layer: number, row: number, col: number) => set(s => {
     const existing = s.beads.find(b => b.layer === layer && b.row === row && b.col === col)
@@ -238,6 +281,169 @@ export const useBeadStore = create<StoreState>((set, get) => ({
       withinBase,
       overhangRatio: maxOverhang,
       warningCells,
+    }
+  },
+
+  calculateBeadChannels: () => {
+    const s = get()
+    const { beads, hangerPositions, layers } = s
+    const beadSet = new Set(beads.map(b => b.id))
+    const maxLayer = layers.length > 0 ? Math.max(...layers.map(l => l.index)) : 0
+
+    const channels: BeadChannel[] = []
+
+    for (const hangerId of hangerPositions) {
+      const parts = hangerId.split('-')
+      const hangerLayer = parseInt(parts[1], 10)
+      const row = parseInt(parts[2], 10)
+      const col = parseInt(parts[3], 10)
+
+      const segments: ChannelSegment[] = []
+      const breakpoints: ChannelBreakpoint[] = []
+
+      let currentStart = hangerLayer
+      let currentValid = true
+
+      for (let layer = hangerLayer - 1; layer >= 0; layer--) {
+        const hasBead = beadSet.has(beadId(layer, row, col))
+        if (!hasBead) {
+          if (currentValid && layer + 1 <= currentStart) {
+            segments.push({
+              row, col,
+              startLayer: layer + 1,
+              endLayer: currentStart,
+              valid: true,
+            })
+          }
+          breakpoints.push({ layer, row, col, direction: 'down' })
+          currentValid = false
+          break
+        }
+      }
+      if (currentValid && 0 <= currentStart) {
+        segments.push({
+          row, col,
+          startLayer: 0,
+          endLayer: currentStart,
+          valid: true,
+        })
+      }
+
+      currentStart = hangerLayer
+      currentValid = true
+
+      for (let layer = hangerLayer + 1; layer <= maxLayer; layer++) {
+        const hasBead = beadSet.has(beadId(layer, row, col))
+        if (!hasBead) {
+          if (currentValid && currentStart <= layer - 1) {
+            segments.push({
+              row, col,
+              startLayer: currentStart,
+              endLayer: layer - 1,
+              valid: true,
+            })
+          }
+          breakpoints.push({ layer, row, col, direction: 'up' })
+          currentValid = false
+          break
+        }
+      }
+      if (currentValid && currentStart <= maxLayer) {
+        segments.push({
+          row, col,
+          startLayer: currentStart,
+          endLayer: maxLayer,
+          valid: true,
+        })
+      }
+
+      const totalValidLayers = segments.reduce((sum, seg) => sum + (seg.endLayer - seg.startLayer + 1), 0)
+      const maxContinuousLayers = Math.max(...segments.map(seg => seg.endLayer - seg.startLayer + 1), 0)
+
+      channels.push({
+        id: `ch-${row}-${col}`,
+        row, col,
+        segments,
+        breakpoints,
+        totalValidLayers,
+        maxContinuousLayers,
+        hangerLayer,
+      })
+    }
+
+    return channels
+  },
+
+  calculateForceResultant: () => {
+    const s = get()
+    const { hangerPositions, beads } = s
+    const halfGrid = (s.gridSize - 1) / 2
+    const step = BEAD_SIZE + BEAD_GAP
+
+    if (hangerPositions.length === 0 || beads.length === 0) {
+      return {
+        forceX: 0,
+        forceZ: 0,
+        magnitude: 0,
+        directionAngle: 0,
+        cogOffsetX: 0,
+        cogOffsetZ: 0,
+        tippingRisk: 'low' as const,
+        explanation: '请先标记挂点并放置拼豆',
+      }
+    }
+
+    const cog = s.calculateCenterOfGravity()
+
+    let sumHangerX = 0
+    let sumHangerZ = 0
+    for (const hangerId of hangerPositions) {
+      const parts = hangerId.split('-')
+      const row = parseInt(parts[2], 10)
+      const col = parseInt(parts[3], 10)
+      sumHangerX += (col - halfGrid) * step
+      sumHangerZ += (row - halfGrid) * step
+    }
+    const avgHangerX = sumHangerX / hangerPositions.length
+    const avgHangerZ = sumHangerZ / hangerPositions.length
+
+    const offsetX = cog.x - avgHangerX
+    const offsetZ = cog.z - avgHangerZ
+
+    const base = BASE_DIMENSIONS[s.baseType]
+    const baseHalfW = base.width / 2
+    const baseHalfD = base.depth / 2
+
+    const offsetRatioX = Math.abs(offsetX) / baseHalfW
+    const offsetRatioZ = Math.abs(offsetZ) / baseHalfD
+    const maxOffsetRatio = Math.max(offsetRatioX, offsetRatioZ)
+
+    let tippingRisk: 'low' | 'medium' | 'high' = 'low'
+    let explanation = ''
+
+    if (maxOffsetRatio < 0.15) {
+      tippingRisk = 'low'
+      explanation = '挂点合力与重心对齐良好，悬挂稳定'
+    } else if (maxOffsetRatio < 0.4) {
+      tippingRisk = 'medium'
+      explanation = '挂点合力略偏重心，悬挂时可能轻微倾斜'
+    } else {
+      tippingRisk = 'high'
+      explanation = '⚠️ 挂点合力严重偏离重心，悬挂时会明显倾斜甚至翻转'
+    }
+
+    const magnitude = Math.hypot(offsetX, offsetZ)
+    const directionAngle = Math.atan2(offsetZ, offsetX) * 180 / Math.PI
+
+    return {
+      forceX: offsetX,
+      forceZ: offsetZ,
+      magnitude,
+      directionAngle,
+      cogOffsetX: offsetX,
+      cogOffsetZ: offsetZ,
+      tippingRisk,
+      explanation,
     }
   },
 }))

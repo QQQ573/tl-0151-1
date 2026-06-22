@@ -4,7 +4,7 @@ import {
   useBeadStore,
   type BaseType,
 } from '@/store/beadStore'
-import { Eye, EyeOff, Plus, Minus, Trash2, CircleDot } from 'lucide-react'
+import { Eye, EyeOff, Plus, Minus, Trash2, CircleDot, Cylinder, AlertTriangle } from 'lucide-react'
 
 export default function ControlPanel() {
   const {
@@ -15,6 +15,7 @@ export default function ControlPanel() {
     baseType,
     beads,
     hangerPositions,
+    showBeadChannels,
     addLayer,
     removeLayer,
     toggleLayerVisibility,
@@ -22,14 +23,19 @@ export default function ControlPanel() {
     setCurrentColor,
     setGridSize,
     setBaseType,
+    toggleShowBeadChannels,
     placeBead,
     removeBead,
     toggleHanger,
     clearAll,
     calculateCenterOfGravity,
+    calculateBeadChannels,
+    calculateForceResultant,
   } = useBeadStore()
 
   const cog = calculateCenterOfGravity()
+  const channels = calculateBeadChannels()
+  const forceResult = calculateForceResultant()
 
   const handleCellClick = (row: number, col: number, e: React.MouseEvent) => {
     if (e.shiftKey) {
@@ -89,6 +95,111 @@ export default function ControlPanel() {
           )}
         </div>
       </div>
+
+      <div className="p-4 border-b border-slate-200">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold text-slate-700">挂点合力校验</h2>
+          <button
+            onClick={toggleShowBeadChannels}
+            className={`flex items-center gap-1 px-2 py-1 text-xs rounded-lg border transition-all ${
+              showBeadChannels
+                ? 'bg-cyan-500 text-white border-cyan-500 shadow'
+                : 'bg-white text-slate-600 border-slate-200 hover:border-cyan-400'
+            }`}
+            title="开关串珠通道透视"
+          >
+            <Cylinder size={12} />
+            通道透视
+          </button>
+        </div>
+        <div className={`p-3 rounded-lg ${
+          forceResult.tippingRisk === 'low'
+            ? 'bg-emerald-50 border border-emerald-200'
+            : forceResult.tippingRisk === 'medium'
+              ? 'bg-amber-50 border border-amber-200'
+              : 'bg-red-50 border border-red-200'
+        }`}>
+          <div className="flex items-center gap-2 mb-2">
+            <div className={`w-3 h-3 rounded-full ${
+              forceResult.tippingRisk === 'low'
+                ? 'bg-emerald-500'
+                : forceResult.tippingRisk === 'medium'
+                  ? 'bg-amber-500 animate-pulse'
+                  : 'bg-red-500 animate-pulse'
+            }`} />
+            <span className={`text-sm font-medium ${
+              forceResult.tippingRisk === 'low'
+                ? 'text-emerald-700'
+                : forceResult.tippingRisk === 'medium'
+                  ? 'text-amber-700'
+                  : 'text-red-700'
+            }`}>
+              {forceResult.explanation}
+            </span>
+          </div>
+          {forceResult.magnitude > 0 && (
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="text-slate-600">偏移 X: {forceResult.cogOffsetX.toFixed(2)}</div>
+              <div className="text-slate-600">偏移 Z: {forceResult.cogOffsetZ.toFixed(2)}</div>
+              <div className="text-slate-600">合力大小: {forceResult.magnitude.toFixed(2)}</div>
+              <div className="text-slate-600">方向角: {forceResult.directionAngle.toFixed(0)}°</div>
+            </div>
+          )}
+          {hangerPositions.length === 0 && (
+            <p className="text-xs text-slate-500 mt-2">
+              💡 Shift+点击拼豆标记挂点
+            </p>
+          )}
+        </div>
+      </div>
+
+      {showBeadChannels && channels.length > 0 && (
+        <div className="p-4 border-b border-slate-200">
+          <h2 className="text-sm font-semibold text-slate-700 mb-3">
+            串珠通道 ({channels.length})
+          </h2>
+          <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+            {channels.map(channel => {
+              const hasBreakpoint = channel.breakpoints.length > 0
+              return (
+                <div
+                  key={channel.id}
+                  className={`p-2 rounded-lg border ${
+                    hasBreakpoint
+                      ? 'bg-red-50 border-red-200'
+                      : 'bg-cyan-50 border-cyan-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-medium text-slate-700">
+                      通道 R{channel.row} C{channel.col}
+                    </span>
+                    {hasBreakpoint && (
+                      <AlertTriangle size={12} className="text-red-500" />
+                    )}
+                  </div>
+                  <div className="text-[10px] text-slate-500 mb-1">
+                    挂点层: L{channel.hangerLayer} · 有效层: {channel.totalValidLayers} · 连续最多: {channel.maxContinuousLayers}
+                  </div>
+                  {channel.segments.length > 0 && (
+                    <div className="text-[10px] text-cyan-700">
+                      ✓ 有效段: {channel.segments.map(s => `L${s.startLayer}-L${s.endLayer}`).join(', ')}
+                    </div>
+                  )}
+                  {channel.breakpoints.length > 0 && (
+                    <div className="text-[10px] text-red-600 font-medium mt-1">
+                      ✗ 断点: {channel.breakpoints.map(b => `L${b.layer}(${b.direction === 'up' ? '向上' : '向下'})`).join(', ')}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+          <p className="text-[10px] text-slate-400 mt-2">
+            💡 青色管为有效通道，红色球为断点层
+          </p>
+        </div>
+      )}
 
       <div className="p-4 border-b border-slate-200">
         <h2 className="text-sm font-semibold text-slate-700 mb-3">底座类型</h2>
